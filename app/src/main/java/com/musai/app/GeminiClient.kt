@@ -68,7 +68,8 @@ class GeminiClient {
                             JSONObject(raw).optJSONObject("error")?.optString("message")
                         }.getOrNull()
                         lastError = IllegalStateException(
-                            apiMessage?.takeIf { it.isNotBlank() } ?: "Временная ошибка Gemini (HTTP $code)."
+                            "Временная ошибка Gemini (HTTP $code): " +
+                                (apiMessage?.takeIf { it.isNotBlank() } ?: "сервер временно недоступен")
                         )
                         if (attempt < 2) {
                             delay(900L * (attempt + 1))
@@ -107,8 +108,8 @@ class GeminiClient {
                         }
                     )
                 } catch (e: Exception) {
-                    if (e is IllegalStateException && (e.message?.contains("HTTP 4") == true ||
-                        e.message?.contains("API вернул") == true)) throw e
+                    if (e is IllegalStateException &&
+                        e.message?.startsWith("Временная ошибка Gemini") != true) throw e
                     lastError = e
                     if (attempt < 2) {
                         delay(700L * (attempt + 1))
