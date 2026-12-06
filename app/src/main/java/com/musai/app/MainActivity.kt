@@ -30,9 +30,25 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 
 private enum class Page { Home, Chat, Coder, History, Settings }
 data class ChatLine(val text: String, val fromUser: Boolean)
+
+private fun loadMessages(prefs: android.content.SharedPreferences, key: String): List<ChatLine> =
+    runCatching {
+        val array = JSONArray(prefs.getString(key, "[]") ?: "[]")
+        (0 until array.length()).mapNotNull { i ->
+            array.optJSONObject(i)?.let { ChatLine(it.optString("text"), it.optBoolean("fromUser")) }
+        }
+    }.getOrDefault(emptyList())
+
+private fun saveMessages(prefs: android.content.SharedPreferences, key: String, messages: List<ChatLine>) {
+    val array = JSONArray()
+    messages.forEach { array.put(JSONObject().put("text", it.text).put("fromUser", it.fromUser)) }
+    prefs.edit().putString(key, array.toString()).apply()
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -51,8 +67,8 @@ private fun MusAiApp() {
     var model by remember { mutableStateOf(prefs.getString("model", "gemini-3.8-flash") ?: "gemini-3.8-flash") }
     var input by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    val chatLines = remember { mutableStateListOf<ChatLine>() }
-    val coderLines = remember { mutableStateListOf<ChatLine>() }
+    val chatLines = remember { mutableStateListOf<ChatLine>().apply { addAll(loadMessages(prefs, "chat_messages")) } }
+    val coderLines = remember { mutableStateListOf<ChatLine>().apply { addAll(loadMessages(prefs, "coder_messages")) } }
     var savedHistory by remember { mutableStateOf(prefs.getStringSet("history", emptySet()).orEmpty().toList().reversed()) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -82,6 +98,7 @@ private fun MusAiApp() {
         }
         val target = if (coding) coderLines else chatLines
         target.add(ChatLine(prompt, true))
+        saveMessages(prefs, if (coding) "coder_messages" else "chat_messages", target)
         saveHistory(prompt)
         input = ""
         error = null
@@ -91,8 +108,12 @@ private fun MusAiApp() {
             try {
                 val answer = client.generate(apiKey, contextLines, coding, model)
                 target.add(ChatLine(answer, false))
+                saveMessages(prefs, if (coding) "coder_messages" else "chat_messages", target)
             } catch (e: Exception) {
-                error = e.message ?: "Не удалось связаться с Gemini."
+                val message = e.message ?: "Не удалось связаться с Gemini."
+                error = message
+                target.add(ChatLine("Не удалось получить ответ: $message", false))
+                saveMessages(prefs, if (coding) "coder_messages" else "chat_messages", target)
             } finally {
                 busy = false
             }
@@ -132,7 +153,12 @@ private fun MusAiApp() {
                             if (selected == Page.Coder) coderLines.toList() else chatLines.toList(),
                             input, busy, error, panel, foreground, muted, accent,
                             { input = it }, { submit(selected == Page.Coder) },
-                            { if (selected == Page.Coder) coderLines.clear() else chatLines.clear(); error = null }
+                            { if (selected == Page.Coder) coderLines.clear() else chatLines.clear()
+                              saveMessages(prefs, if (selected == Page.Coder) "coder_messages" else "chat_messages", emptyList())
+                              error = null },
+                            { page = Page.Home; error = null },
+                            { saveMessages(prefs, if (selected == Page.Coder) "coder_messages" else "chat_messages",
+                                if (selected == Page.Coder) coderLines else chatLines) }
                         )
                         Page.History -> HistoryScreen(savedHistory, panel, foreground, muted) {
                             savedHistory = emptyList()
@@ -238,25 +264,28 @@ private fun FeatureCard(title: String, subtitle: String, icon: androidx.compose.
 @Composable
 private fun ConversationScreen(title: String, coding: Boolean, lines: List<ChatLine>,
     input: String, busy: Boolean, error: String?, panel: Color, foreground: Color,
-    muted: Color, accent: Color, onInput: (String) -> Unit, onSend: () -> Unit, onClear: () -> Unit) {
+    muted: Color, accent: Color, onInput: (String) -> Unit, onSend: () -> Unit, onClear: () -> Unit,
+    onHome: () -> Unit, onSave: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onHome) { Icon(Icons.Rounded.ArrowBack, "В главное меню", tint = foreground) }
             Column(Modifier.weight(1f)) {
                 Text(title, color = foreground, fontSize = 25.sp, fontWeight = FontWeight.Bold)
                 Text(if (coding) "Помощник по программированию" else "Твой AI-помощник", color = muted, fontSize = 12.sp)
             }
+            IconButton(onClick = onSave) { Icon(Icons.Rounded.Save, "Сохранить чат", tint = accent) }
             IconButton(onClick = onClear) { Icon(Icons.Rounded.Add, "Новый диалог", tint = foreground) }
         }
         Spacer(Modifier.height(12.dp))
         if (lines.isEmpty()) {
-            GlassCard(Modifier.fillMaxWidth(), panel) {
+            GlassCard(Modifier.weight(1f).fillMaxWidth(), panel) {
                 Icon(if (coding) Icons.Rounded.Terminal else Icons.Rounded.AutoAwesome, null, tint = accent, modifier = Modifier.size(28.dp))
                 Spacer(Modifier.height(8.dp))
                 Text(if (coding) "Опиши задачу, вставь код или попроси найти ошибку." else "Спроси о чём угодно или поделись идеей.", color = foreground, fontWeight = FontWeight.Medium)
                 Text("MusAi использует контекст текущего диалога.", color = muted, fontSize = 12.sp)
             }
         } else {
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 items(lines) { line ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (line.fromUser) Arrangement.End else Arrangement.Start) {
                         Column(Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(18.dp))
