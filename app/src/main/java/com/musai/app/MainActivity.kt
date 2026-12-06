@@ -32,7 +32,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 
 private enum class Page { Home, Chat, Coder, History, Settings }
-internal data class ChatLine(val text: String, val fromUser: Boolean)
+data class ChatLine(val text: String, val fromUser: Boolean)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -48,7 +48,7 @@ private fun MusAiApp() {
     var dark by remember { mutableStateOf(prefs.getBoolean("dark_theme", true)) }
     var page by remember { mutableStateOf(Page.Home) }
     var apiKey by remember { mutableStateOf(SecureKeyStore.read(context).orEmpty()) }
-    var model by remember { mutableStateOf(prefs.getString("model", "gemini-2.5-flash") ?: "gemini-2.5-flash") }
+    var model by remember { mutableStateOf(prefs.getString("model", "gemini-3.8-flash") ?: "gemini-3.8-flash") }
     var input by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     val chatLines = remember { mutableStateListOf<ChatLine>() }
@@ -175,7 +175,11 @@ private fun TopBar(dark: Boolean, foreground: Color, onTheme: () -> Unit) {
 
 @Composable
 private fun GlassCard(modifier: Modifier = Modifier, color: Color, content: @Composable ColumnScope.() -> Unit) {
-    Column(modifier.clip(RoundedCornerShape(26.dp)).background(color)
+    Column(modifier.clip(RoundedCornerShape(26.dp))
+        .background(Brush.linearGradient(listOf(color.copy(alpha = 0.98f), color.copy(alpha = 0.82f))))
+        .then(Modifier.padding(1.dp))
+        .clip(RoundedCornerShape(25.dp))
+        .background(color)
         .padding(18.dp), content = content)
 }
 
@@ -316,13 +320,13 @@ private fun SettingsScreen(apiKey: String, onKey: (String) -> Unit, model: Strin
             var expanded by remember { mutableStateOf(false) }
             Box {
                 OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (model == "gemini-2.5-flash") "Gemini 2.5 Flash" else model)
+                    Text(when (model) { "gemini-3.8-flash" -> "Gemini 3.8 Flash"; "gemini-3.5-flash-lite" -> "Gemini 3.5 Flash-Lite"; else -> model })
                     Spacer(Modifier.weight(1f))
                     Icon(Icons.Rounded.ExpandMore, null)
                 }
                 DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                    DropdownMenuItem(text = { Text("Gemini 2.5 Flash") }, onClick = { onModel("gemini-2.5-flash"); expanded = false })
-                    DropdownMenuItem(text = { Text("Gemini 2.0 Flash") }, onClick = { onModel("gemini-2.0-flash"); expanded = false })
+                    DropdownMenuItem(text = { Text("Gemini 3.8 Flash") }, onClick = { onModel("gemini-3.8-flash"); expanded = false })
+                    DropdownMenuItem(text = { Text("Gemini 3.5 Flash-Lite") }, onClick = { onModel("gemini-3.5-flash-lite"); expanded = false })
                 }
             }
         }
