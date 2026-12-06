@@ -349,6 +349,87 @@ private fun ConversationScreen(title: String, coding: Boolean, lines: List<ChatL
     }
 }
 
+
+@Composable
+private fun RichMessage(text: String, foreground: Color, muted: Color, panel: Color, accent: Color) {
+    val matches = remember(text) { Regex("```([\\w+#.-]*)\\s*\\n([\\s\\S]*?)```").findAll(text).toList() }
+    if (matches.isEmpty()) {
+        SelectionContainer { Text(text, color = foreground, fontSize = 14.sp) }
+    } else {
+        var cursor = 0
+        matches.forEach { match ->
+            val before = text.substring(cursor, match.range.first).trim()
+            if (before.isNotEmpty()) {
+                SelectionContainer { Text(before, color = foreground, fontSize = 14.sp) }
+                Spacer(Modifier.height(8.dp))
+            }
+            CodeSnippet(match.groupValues[1].ifBlank { "code" }, match.groupValues[2].trimEnd(), panel, foreground, muted, accent)
+            Spacer(Modifier.height(8.dp))
+            cursor = match.range.last + 1
+        }
+        val after = text.substring(cursor).trim()
+        if (after.isNotEmpty()) SelectionContainer { Text(after, color = foreground, fontSize = 14.sp) }
+    }
+}
+
+@Composable
+private fun CodeSnippet(language: String, code: String, panel: Color, foreground: Color, muted: Color, accent: Color) {
+    val clipboard = LocalClipboardManager.current
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(Color(0xFF171320)).padding(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(language.uppercase(), color = Color(0xFFC5A6FF), fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            TextButton(onClick = { clipboard.setText(AnnotatedString(code)) }) {
+                Icon(Icons.Rounded.ContentCopy, null, tint = Color(0xFFC5A6FF), modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(5.dp))
+                Text("Копировать", color = Color(0xFFC5A6FF), fontSize = 11.sp)
+            }
+        }
+        SelectionContainer {
+            Text(code, color = Color(0xFFF2EFFF), fontSize = 12.sp, lineHeight = 17.sp,
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()))
+        }
+    }
+}
+
+@Composable
+private fun ImageGenerationScreen(
+    prompt: String, onPrompt: (String) -> Unit, busy: Boolean, error: String?,
+    bitmap: android.graphics.Bitmap?, panel: Color, foreground: Color, muted: Color, accent: Color,
+    onBack: () -> Unit, onGenerate: () -> Unit
+) {
+    Column(Modifier.fillMaxSize()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.Rounded.ArrowBack, "Назад", tint = foreground) }
+            Column {
+                Text("Генерация изображений", color = foreground, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text("Создай картинку по описанию", color = muted, fontSize = 12.sp)
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        GlassCard(Modifier.fillMaxWidth(), panel) {
+            Text("ОПИШИ ИЗОБРАЖЕНИЕ", color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            OutlinedTextField(value = prompt, onValueChange = onPrompt, modifier = Modifier.fillMaxWidth(),
+                minLines = 3, maxLines = 5, placeholder = { Text("Например: уютный футуристический город на закате, цифровая иллюстрация…") })
+            Spacer(Modifier.height(10.dp))
+            Button(onClick = onGenerate, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                else Icon(Icons.Rounded.AutoAwesome, null)
+                Spacer(Modifier.width(8.dp))
+                Text(if (busy) "Создаю изображение…" else "Создать изображение")
+            }
+        }
+        if (error != null) Text(error, color = Color(0xFFFF8A9A), fontSize = 12.sp, modifier = Modifier.padding(vertical = 8.dp))
+        if (bitmap != null) {
+            Spacer(Modifier.height(12.dp))
+            Image(bitmap = bitmap.asImageBitmap(), contentDescription = "Созданное изображение",
+                modifier = Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(20.dp)))
+        } else if (!busy && error == null) {
+            Spacer(Modifier.height(14.dp))
+            Text("Результат появится здесь. Для генерации нужен API-ключ и доступ к модели генерации изображений.", color = muted, fontSize = 13.sp)
+        }
+    }
+}
+
 @Composable
 private fun HistoryScreen(history: List<String>, panel: Color, foreground: Color, muted: Color, onClear: () -> Unit) {
     Column {
