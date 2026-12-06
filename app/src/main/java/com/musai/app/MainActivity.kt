@@ -29,6 +29,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -65,12 +67,17 @@ private fun MusAiApp() {
     var page by remember { mutableStateOf(Page.Home) }
     var apiKey by remember { mutableStateOf(SecureKeyStore.read(context).orEmpty()) }
     var model by remember { mutableStateOf(prefs.getString("model", "gemini-3.8-flash") ?: "gemini-3.8-flash") }
-    var input by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
+    var chatInput by remember { mutableStateOf("") }
+    var coderInput by remember { mutableStateOf("") }
+    var chatBusy by remember { mutableStateOf(false) }
+    var coderBusy by remember { mutableStateOf(false) }
+    var chatError by remember { mutableStateOf<String?>(null) }
+    var coderError by remember { mutableStateOf<String?>(null) }
+    var chatJob by remember { mutableStateOf<Job?>(null) }
+    var coderJob by remember { mutableStateOf<Job?>(null) }
     val chatLines = remember { mutableStateListOf<ChatLine>().apply { addAll(loadMessages(prefs, "chat_messages")) } }
     val coderLines = remember { mutableStateListOf<ChatLine>().apply { addAll(loadMessages(prefs, "coder_messages")) } }
     var savedHistory by remember { mutableStateOf(prefs.getStringSet("history", emptySet()).orEmpty().toList().reversed()) }
-    var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val client = remember { GeminiClient() }
     val currentLines = if (page == Page.Coder) coderLines else chatLines
@@ -90,33 +97,52 @@ private fun MusAiApp() {
     }
 
     fun submit(coding: Boolean) {
-        val prompt = input.trim()
-        if (busy) return
+        val prompt = (if (coding) coderInput else chatInput).trim()
+        if (if (coding) coderBusy else chatBusy) return
         if (prompt.isBlank() || apiKey.isBlank()) {
-            error = if (apiKey.isBlank()) "Добавь Gemini API key в настройках." else "Напиши сообщение."
+            val message = if (apiKey.isBlank()) "Добавь Gemini API key в настройках." else "Напиши сообщение."
+            if (coding) coderError = message else chatError = message
             return
         }
         val target = if (coding) coderLines else chatLines
         target.add(ChatLine(prompt, true))
         saveMessages(prefs, if (coding) "coder_messages" else "chat_messages", target)
         saveHistory(prompt)
-        input = ""
-        error = null
-        busy = true
+        if (coding) coderInput = "" else chatInput = ""
+        if (coding) coderError = null else chatError = null
+        if (coding) coderBusy = true else chatBusy = true
         val contextLines = target.toList()
-        scope.launch {
+        val requestJob = scope.launch {
             try {
                 val answer = client.generate(apiKey, contextLines, coding, model)
                 target.add(ChatLine(answer, false))
                 saveMessages(prefs, if (coding) "coder_messages" else "chat_messages", target)
+            } catch (e: CancellationException) {
+                target.add(ChatLine("Запрос отменён.", false))
+                saveMessages(prefs, if (coding) "coder_messages" else "chat_messages", target)
+                throw e
             } catch (e: Exception) {
                 val message = e.message ?: "Не удалось связаться с Gemini."
-                error = message
+                if (coding) coderError = message else chatError = message
                 target.add(ChatLine("Не удалось получить ответ: $message", false))
                 saveMessages(prefs, if (coding) "coder_messages" else "chat_messages", target)
             } finally {
-                busy = false
+                if (coding) coderBusy = false else chatBusy = false
+                if (coding) coderJob = null else chatJob = null
             }
+        }
+        if (coding) coderJob = requestJob else chatJob = requestJob
+    }
+
+    fun cancelRequest(coding: Boolean) {
+        if (coding) {
+            coderJob?.cancel()
+            coderBusy = false
+            coderError = "Отмена запроса…"
+        } else {
+            chatJob?.cancel()
+            chatBusy = false
+            chatError = "Отмена запроса…"
         }
     }
 
@@ -151,12 +177,16 @@ private fun MusAiApp() {
                             if (selected == Page.Coder) "AI Coder" else "AI Chat",
                             selected == Page.Coder,
                             if (selected == Page.Coder) coderLines.toList() else chatLines.toList(),
-                            input, busy, error, panel, foreground, muted, accent,
-                            { input = it }, { submit(selected == Page.Coder) },
+                            if (selected == Page.Coder) coderInput else chatInput,
+                            if (selected == Page.Coder) coderBusy else chatBusy,
+                            if (selected == Page.Coder) coderError else chatError, panel, foreground, muted, accent,
+                            { if (selected == Page.Coder) coderInput = it else chatInput = it },
+                            { submit(selected == Page.Coder) },
+                            { cancelRequest(selected == Page.Coder) },
                             { if (selected == Page.Coder) coderLines.clear() else chatLines.clear()
                               saveMessages(prefs, if (selected == Page.Coder) "coder_messages" else "chat_messages", emptyList())
-                              error = null },
-                            { page = Page.Home; error = null },
+                              if (selected == Page.Coder) coderError = null else chatError = null },
+                            { page = Page.Home },
                             { saveMessages(prefs, if (selected == Page.Coder) "coder_messages" else "chat_messages",
                                 if (selected == Page.Coder) coderLines else chatLines) }
                         )
@@ -264,8 +294,8 @@ private fun FeatureCard(title: String, subtitle: String, icon: androidx.compose.
 @Composable
 private fun ConversationScreen(title: String, coding: Boolean, lines: List<ChatLine>,
     input: String, busy: Boolean, error: String?, panel: Color, foreground: Color,
-    muted: Color, accent: Color, onInput: (String) -> Unit, onSend: () -> Unit, onClear: () -> Unit,
-    onHome: () -> Unit, onSave: () -> Unit) {
+    muted: Color, accent: Color, onInput: (String) -> Unit, onSend: () -> Unit, onCancel: () -> Unit,
+    onClear: () -> Unit, onHome: () -> Unit, onSave: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onHome) { Icon(Icons.Rounded.ArrowBack, "В главное меню", tint = foreground) }
@@ -308,7 +338,13 @@ private fun ConversationScreen(title: String, coding: Boolean, lines: List<ChatL
                 decorationBox = { inner ->
                     Box { if (input.isEmpty()) Text("Напиши сообщение…", color = muted, fontSize = 14.sp); inner() }
                 })
-            IconButton(onClick = onSend, enabled = !busy) { Icon(Icons.Rounded.Send, "Отправить", tint = accent) }
+            if (busy) {
+                IconButton(onClick = onCancel) {
+                    Icon(Icons.Rounded.Stop, "Остановить запрос", tint = Color(0xFFFF718D))
+                }
+            } else {
+                IconButton(onClick = onSend) { Icon(Icons.Rounded.Send, "Отправить", tint = accent) }
+            }
         }
     }
 }
