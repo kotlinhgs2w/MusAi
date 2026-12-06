@@ -125,4 +125,57 @@ class GeminiClient {
             }
             throw lastError ?: IllegalStateException("Не удалось получить ответ от Gemini.")
         }
+
+    suspend fun generateImage(apiKey: String, prompt: String): ByteArray = withContext(Dispatchers.IO) {
+        require(apiKey.isNotBlank()) { "Добавь Gemini API key в настройках." }
+        require(prompt.isNotBlank()) { "Опиши изображение." }
+
+        val body = JSONObject()
+            .put("contents", JSONArray().put(
+                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+            ))
+            .put("generationConfig", JSONObject()
+                .put("responseModalities", JSONArray().put("TEXT").put("IMAGE"))
+            )
+
+        val connection = (URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent")
+            .openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 20000
+            readTimeout = 120000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setRequestProperty("x-goog-api-key", apiKey)
+        }
+        try {
+            connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val code = connection.responseCode
+            val raw = (if (code in 200..299) connection.inputStream else connection.errorStream)
+                ?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                val detail = runCatching { JSONObject(raw).optJSONObject("error")?.optString("message") }.getOrNull()
+                throw IllegalStateException(detail?.takeIf { it.isNotBlank() }
+                    ?: "Генерация изображений недоступна (HTTP $code). Проверь доступность модели для своего API-ключа.")
+            }
+            val response = JSONObject(raw)
+            val parts = response.optJSONArray("candidates")?.optJSONObject(0)
+                ?.optJSONObject("content")?.optJSONArray("parts")
+            if (parts != null) {
+                for (i in 0 until parts.length()) {
+                    val inline = parts.optJSONObject(i)?.optJSONObject("inlineData")
+                    val encoded = inline?.optString("data").orEmpty()
+                    if (encoded.isNotBlank()) return@withContext android.util.Base64.decode(encoded, android.util.Base64.DEFAULT)
+                }
+            }
+            val reason = response.optJSONObject("promptFeedback")?.optString("blockReason")
+            throw IllegalStateException(
+                if (!reason.isNullOrBlank() && reason != "null")
+                    "Gemini не создал изображение для этого запроса: $reason"
+                else "Модель не вернула изображение. Возможно, генерация недоступна для выбранного API-ключа или запрос был ограничен."
+            )
+        } finally {
+            connection.disconnect()
+        }
+    }
+
 }
