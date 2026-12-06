@@ -49,11 +49,22 @@ private fun MusAiApp() {
     var apiKey by remember { mutableStateOf("") }
     var input by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    var chats by remember { mutableStateOf(listOf<ChatLine>()) }
+    val chats = remember { mutableStateListOf<ChatLine>() }
     var savedHistory by remember { mutableStateOf(listOf<String>()) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val client = remember { GeminiClient() }
+
+    fun submit(coding: Boolean) {
+        val prompt = input.trim()
+        if (prompt.isBlank() || apiKey.isBlank()) {
+            error = if (apiKey.isBlank()) "Сначала добавь Gemini API key в разделе «Настройки»." else "Напиши сообщение."
+            return
+        }
+        sendMessage(prompt, coding, apiKey, client, scope, { busy = it }, { chats.add(it) }, { error = it }, { savedHistory = savedHistory + prompt })
+        input = ""
+        error = null
+    }
 
     val bgTop = if (dark) Color(0xFF100B1C) else Color(0xFFF8F5FF)
     val bgBottom = if (dark) Color(0xFF080710) else Color(0xFFEDE5FF)
