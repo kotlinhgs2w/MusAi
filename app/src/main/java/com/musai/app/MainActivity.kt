@@ -32,7 +32,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 
 private enum class Page { Home, Chat, Coder, History, Settings }
-private data class ChatLine(val text: String, val fromUser: Boolean)
+internal data class ChatLine(val text: String, val fromUser: Boolean)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
