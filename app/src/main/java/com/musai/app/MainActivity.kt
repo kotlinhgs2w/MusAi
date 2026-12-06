@@ -1,13 +1,17 @@
 package com.musai.app
 
 import android.os.Bundle
+import android.graphics.BitmapFactory
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
@@ -15,7 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.SelectionContainer
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -23,10 +27,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -36,7 +43,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
-private enum class Page { Home, Chat, Coder, History, Settings }
+private enum class Page { Home, Chat, Coder, ImageGen, History, Settings }
 data class ChatLine(val text: String, val fromUser: Boolean)
 
 private fun loadMessages(prefs: android.content.SharedPreferences, key: String): List<ChatLine> =
@@ -70,6 +77,10 @@ private fun MusAiApp() {
     var model by remember { mutableStateOf(prefs.getString("model", "gemini-3.8-flash") ?: "gemini-3.8-flash") }
     var chatInput by remember { mutableStateOf("") }
     var coderInput by remember { mutableStateOf("") }
+    var imagePrompt by remember { mutableStateOf("") }
+    var imageBusy by remember { mutableStateOf(false) }
+    var imageError by remember { mutableStateOf<String?>(null) }
+    var generatedBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
     var chatBusy by remember { mutableStateOf(false) }
     var coderBusy by remember { mutableStateOf(false) }
     var chatError by remember { mutableStateOf<String?>(null) }
@@ -173,7 +184,7 @@ private fun MusAiApp() {
                 AnimatedContent(page, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "navigation") { selected ->
                     when (selected) {
                         Page.Home -> HomeScreen(panel, foreground, muted, accent,
-                            { page = Page.Chat }, { page = Page.Coder }, { page = Page.Settings })
+                            { page = Page.Chat }, { page = Page.Coder }, { page = Page.Settings }, { page = Page.ImageGen })
                         Page.Chat, Page.Coder -> ConversationScreen(
                             if (selected == Page.Coder) "AI Coder" else "AI Chat",
                             selected == Page.Coder,
@@ -191,6 +202,31 @@ private fun MusAiApp() {
                             { saveMessages(prefs, if (selected == Page.Coder) "coder_messages" else "chat_messages",
                                 if (selected == Page.Coder) coderLines else chatLines) }
                         )
+                        Page.ImageGen -> ImageGenerationScreen(
+                            imagePrompt, { imagePrompt = it }, imageBusy, imageError, generatedBitmap,
+                            panel, foreground, muted, accent, { page = Page.Home }, {
+                                if (apiKey.isBlank()) {
+                                    imageError = "Добавь Gemini API key в настройках."
+                                } else if (imagePrompt.isBlank()) {
+                                    imageError = "Опиши изображение."
+                                } else if (!imageBusy) {
+                                    imageBusy = true
+                                    imageError = null
+                                    generatedBitmap = null
+                                    scope.launch {
+                                        try {
+                                            val bytes = client.generateImage(apiKey, imagePrompt)
+                                            generatedBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                                ?: throw IllegalStateException("Gemini вернул изображение в неподдерживаемом формате.")
+                                        } catch (e: Exception) {
+                                            imageError = e.message ?: "Не удалось создать изображение."
+                                        } finally {
+                                            imageBusy = false
+                                        }
+                                    }
+                                }
+                            }
+                        )
                         Page.History -> HistoryScreen(savedHistory, panel, foreground, muted) {
                             savedHistory = emptyList()
                             prefs.edit().remove("history").apply()
@@ -204,7 +240,7 @@ private fun MusAiApp() {
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                BottomBar(page, panel, foreground, muted, accent) { page = it; error = null }
+                BottomBar(page, panel, foreground, muted, accent) { page = it }
                 Spacer(Modifier.height(12.dp))
             }
         }
@@ -242,7 +278,7 @@ private fun GlassCard(modifier: Modifier = Modifier, color: Color, content: @Com
 
 @Composable
 private fun HomeScreen(panel: Color, foreground: Color, muted: Color, accent: Color,
-                       onChat: () -> Unit, onCode: () -> Unit, onSettings: () -> Unit) {
+                       onChat: () -> Unit, onCode: () -> Unit, onSettings: () -> Unit, onImages: () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         Spacer(Modifier.height(16.dp))
         Text("Привет! ✨", color = muted, fontSize = 15.sp)
@@ -265,6 +301,8 @@ private fun HomeScreen(panel: Color, foreground: Color, muted: Color, accent: Co
             FeatureCard("AI Coder", "Код и проекты", Icons.Rounded.Code, panel, foreground, muted, Modifier.weight(1f), onCode)
             FeatureCard("Настройки", "Модель и тема", Icons.Rounded.Tune, panel, foreground, muted, Modifier.weight(1f), onSettings)
         }
+        Spacer(Modifier.height(14.dp))
+        FeatureCard("Создать изображение", "Генерация по описанию", Icons.Rounded.Image, panel, foreground, muted, Modifier.fillMaxWidth(), onImages)
         Spacer(Modifier.height(14.dp))
         Text("ТВОЯ AI-СТУДИЯ", color = muted, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
         Spacer(Modifier.height(8.dp))
