@@ -8,28 +8,50 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 class GeminiClient {
-    suspend fun generate(apiKey: String, prompt: String, codingMode: Boolean): String =
+    suspend fun generate(apiKey: String, messages: List<ChatLine>, codingMode: Boolean, model: String): String =
         withContext(Dispatchers.IO) {
             require(apiKey.isNotBlank()) { "Добавь Gemini API key в настройках." }
             val system = if (codingMode) {
-                "Ты MusAi, внимательный AI-помощник по разработке ПО. Пиши рабочий, понятный код, объясняй ключевые решения, учитывай безопасность и версии библиотек. Если данных недостаточно, задай уточняющий вопрос. Не утверждай, что запускал код, если этого не делал."
+                """
+                Ты — MusAi Code, специализированный AI-ассистент по программной инженерии.
+                Твоя задача: помогать проектировать, писать, объяснять, проверять и улучшать код.
+                Поддерживай Kotlin, Java, Android, Jetpack Compose, Python, JavaScript, TypeScript,
+                HTML/CSS, SQL, C/C++ и другие распространённые технологии.
+                Всегда:
+                - сначала учитывай весь контекст текущего диалога;
+                - выдавай цельные, согласованные фрагменты кода с именами файлов, когда это полезно;
+                - объясняй важные решения и указывай версии/предпосылки;
+                - проверяй потенциальные ошибки, безопасность и обработку исключений;
+                - не выдумывай результаты запуска, тестирования или доступа к репозиторию;
+                - если запрос неоднозначен, задай один точный вопрос;
+                - не раскрывай секреты и не предлагай хранить API-ключи в исходниках.
+                Пиши на языке пользователя.
+                """.trimIndent()
             } else {
-                "Ты MusAi — дружелюбный, точный и полезный AI-помощник. Отвечай на русском, если пользователь пишет по-русски. Структурируй ответы и не выдумывай факты."
+                """
+                Ты — MusAi, полезный мультиязычный AI-помощник.
+                Отвечай точно, понятно и дружелюбно, используй контекст всей беседы.
+                Структурируй сложные ответы, отделяй проверенные факты от предположений,
+                не выдумывай источники и результаты действий. Пиши на языке пользователя.
+                """.trimIndent()
+            }
+            val contents = JSONArray()
+            messages.takeLast(24).forEach { message ->
+                contents.put(JSONObject()
+                    .put("role", if (message.fromUser) "user" else "model")
+                    .put("parts", JSONArray().put(JSONObject().put("text", message.text))))
             }
             val body = JSONObject()
                 .put("system_instruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
-                .put("contents", JSONArray().put(
-                    JSONObject().put("role", "user").put(
-                        "parts", JSONArray().put(JSONObject().put("text", prompt))
-                    )
-                ))
-                .put("generationConfig", JSONObject().put("temperature", 0.7).put("maxOutputTokens", 4096))
-            val connection = (URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey").openConnection() as HttpURLConnection).apply {
+                .put("contents", contents)
+                .put("generationConfig", JSONObject().put("temperature", 0.55).put("maxOutputTokens", 8192))
+            val connection = (URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 20000
-                readTimeout = 60000
+                readTimeout = 90000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("x-goog-api-key", apiKey)
             }
             try {
                 connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
@@ -40,14 +62,13 @@ class GeminiClient {
                     val message = runCatching { JSONObject(raw).optJSONObject("error")?.optString("message") }.getOrNull()
                     throw IllegalStateException(message?.takeIf { it.isNotBlank() } ?: "Gemini API вернул HTTP $code")
                 }
-                val root = JSONObject(raw)
-                root.optJSONArray("candidates")
-                    ?.optJSONObject(0)
-                    ?.optJSONObject("content")
-                    ?.optJSONArray("parts")
-                    ?.optJSONObject(0)
-                    ?.optString("text")
-                    ?.takeIf { it.isNotBlank() }
+                val candidate = JSONObject(raw).optJSONArray("candidates")?.optJSONObject(0)
+                val parts = candidate?.optJSONObject("content")?.optJSONArray("parts")
+                buildString {
+                    if (parts != null) for (i in 0 until parts.length()) {
+                        append(parts.optJSONObject(i)?.optString("text").orEmpty())
+                    }
+                }.takeIf { it.isNotBlank() }
                     ?: "Модель не вернула текстовый ответ. Попробуй сформулировать запрос иначе."
             } finally {
                 connection.disconnect()
